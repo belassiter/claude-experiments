@@ -1,555 +1,402 @@
 <script>
   import { onMount, onDestroy } from 'svelte';
-  import { renderAbc } from 'abcjs';
-  import init, { get_spectrum, find_fundamental } from './pkg/frequency_analyzer.js';
+  import AnalyzerWorker from './dsp.worker.js?worker';
+  import { centsToY } from './utils.js';
 
-  const FFT_SIZE     = 8192;
-  const DECAY        = 0.88;
-  const SILENCE      = 0.01;
-  const Y_DECAY      = 0.997;
-
-  // All selectable boundary frequencies (one per octave).
-  const FREQ_OPTIONS = [16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192];
-
-  let minFreq = 32;
-  let maxFreq = 2048;
-
-  // Derived from the current range — update automatically when min/max change.
-  $: logRange     = Math.log2(maxFreq / minFreq);
-  $: octaveLabels = FREQ_OPTIONS.filter(f => f >= minFreq && f <= maxFreq);
-  const NOTE_NAMES    = ['C','C#','D','D#','E','F','F#','G','G#','A','A#','B'];
-
-  function hzToNoteName(hz) {
-    const midi = Math.round(12 * Math.log2(hz / 440) + 69);
-    return NOTE_NAMES[((midi % 12) + 12) % 12] + (Math.floor(midi / 12) - 1);
-  }
-
-  // Intonation hue: 0° (red) = 50 cents off, 120° (green) = perfect.
-  function intonationHue(hz) {
-    const semitones = 12 * Math.log2(hz / 440);
-    const cents     = Math.abs(semitones - Math.round(semitones)) * 100;
-    return 120 * (1 - Math.min(cents / 50, 1));
-  }
-
-  // ── ABC notation helpers ───────────────────────────────────────────────────
-
-  // Convert a MIDI note number to an ABC pitch string.
-  // Uses sharps for accidentals. A4 = MIDI 69 = 'A'.
-  function midiToABCNote(midi) {
-    const SHARP_NAMES = ['C','^C','D','^D','E','F','^F','G','^G','A','^A','B'];
-    const noteInOctave = midi % 12;
-    const midiOctave   = Math.floor(midi / 12) - 1; // C4 → octave 4
-
-    let name = SHARP_NAMES[noteInOctave];
-    if (midiOctave >= 5) {
-      // C5 and above: lowercase letter + apostrophes for each octave above 5.
-      name = name.replace(/[A-G]/, c => c.toLowerCase());
-      name += "'".repeat(midiOctave - 5);
-    } else {
-      // C4 and below: uppercase + commas for each octave below 4.
-      name += ','.repeat(Math.max(0, 4 - midiOctave));
-    }
-    return name;
-  }
-
-  // Build an ABC notation string for the detected overtone series.
-  // Notes at or above middle C go on the treble staff; below go on the bass.
-  function buildABCString(pitch, mags, sampleRate) {
-    if (!pitch || pitch <= 0 || !mags) return null;
-
-    const N = mags.length * 2;
-
-    // Threshold: only include overtones with amplitude ≥ 8 % of the peak.
-    let maxAmp = 0;
-    for (let i = 0; i < mags.length; i++) if (mags[i] > maxAmp) maxAmp = mags[i];
-    const threshold = maxAmp * 0.08;
-
-    const treble = []; // MIDI >= 60 (middle C and above → treble staff)
-    const bass   = []; // MIDI <  60 (below middle C       → bass staff)
-
-    for (let h = 1; pitch * h <= maxFreq * 1.05; h++) {
-      const freq = pitch * h;
-      const bin  = Math.min(Math.round(freq * N / sampleRate), mags.length - 1);
-      if (mags[bin] < threshold) continue;
-
-      const midi = Math.round(12 * Math.log2(freq / 440) + 69);
-      if (midi < 24 || midi > 100) continue; // C1–E7
-
-      if (midi >= 60) treble.push(midi);
-      else            bass.push(midi);
-    }
-
-    if (treble.length === 0 && bass.length === 0) return null;
-
-    const chord = notes =>
-      notes.length > 0 ? `[${notes.map(midiToABCNote).join('')}]` : 'z';
-
-    return [
-      'X:1',
-      'M:none',
-      'L:1',
-      'K:C',
-      '%%score {T B}',
-      'V:T clef=treble name="" subname=""',
-      'V:B clef=bass   name="" subname=""',
-      `[V:T] ${chord(treble)} |]`,
-      `[V:B] ${chord(bass)}   |]`,
-    ].join('\n');
-  }
-
-  // ── Component state ────────────────────────────────────────────────────────
+  const FFT_SIZE = 32768; // Increased for higher resolution processing backend
+  const SCROLL_SPEED_PX_PER_SEC = 240;
+  const BINS_PER_OCTAVE = 1200;
 
   let canvas;
-  let notationDiv;
+  let canvasWidth = 1024;
   let listening = false;
-  let error     = null;
-  let wasmReady = false;
-  let pitch     = 0;
+  let error = null;
+  let workerReady = false;
 
   let audioContext = null;
   let analyserNode = null;
-  let stream       = null;
-  let rafId        = null;
-  let smoothed     = null;
-  let yRef         = 0.01;
-  let lastABC      = null;
+  let stream = null;
+  let rafId = null;
 
-  init()
-    .then(() => { wasmReady = true; })
-    .catch(e => { error = 'Failed to load WASM module: ' + e.message; });
+  // DSP Worker State
+  let dspWorker = null;
+  let activeProcessing = false;
 
-  onMount(() => drawIdle());
-  onDestroy(stopListening);
+  // Smoothing Buffer State
+  let displayChromagram = new Float32Array(BINS_PER_OCTAVE);
+  let targetChromagram = new Float32Array(BINS_PER_OCTAVE);
 
-  // ── Audio control ──────────────────────────────────────────────────────────
+  // Settings
+  let hpsEnabled = true;
+  let noiseFloor = 0.05;
+  let sensitivity = 1.0;
+
+  let lastTimeMs = 0;
+  let scrollFraction = 0;
+  
+  // Realtime intensity (0.0 to 1.0)
+  let micIntensity = 0;
+
+  const NOTE_NAMES = ['C','C#','D','Eb','E','F','F#','G','G#','A','Bb','B'];
+
+  onMount(() => { 
+    if (canvas) canvas.width = canvasWidth;
+    drawBackgroundGrid(); 
+    
+    // Initialize Web Worker for decoupled DSP
+    dspWorker = new AnalyzerWorker();
+    dspWorker.onmessage = (e) => {
+      if (e.data.type === 'READY') {
+        workerReady = true;
+      } else if (e.data.type === 'RESULT') {
+        activeProcessing = false;
+        targetChromagram = e.data.chromagram;
+      }
+    };
+    dspWorker.postMessage({ type: 'INIT' });
+  });
+  
+  onDestroy(() => {
+    stopListening();
+    if (dspWorker) dspWorker.terminate();
+  });
+
+  $: if (canvas && canvasWidth) {
+    canvas.width = canvasWidth;
+    drawBackgroundGrid();
+  }
 
   async function startListening() {
-    if (!wasmReady) { error = 'WASM module not ready yet.'; return; }
+    if (!workerReady) return;
     error = null;
     try {
-      stream       = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
-      audioContext = new AudioContext();
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+      audioContext = new AudioContext({ sampleRate: 48000 });
       analyserNode = audioContext.createAnalyser();
-      analyserNode.fftSize = FFT_SIZE;
+      analyserNode.fftSize = FFT_SIZE; // Use maximum possible sliding window
       audioContext.createMediaStreamSource(stream).connect(analyserNode);
       listening = true;
+      lastTimeMs = performance.now();
+      displayChromagram.fill(0);
+      targetChromagram.fill(0);
+      drawBackgroundGrid(); // ensure clean slate
       rafId = requestAnimationFrame(animate);
-    } catch (e) {
-      error = e.message;
-    }
+    } catch (e) { error = e.message; }
   }
 
   function stopListening() {
-    if (rafId !== null) { cancelAnimationFrame(rafId); rafId = null; }
+    if (rafId !== null) cancelAnimationFrame(rafId);
     stream?.getTracks().forEach(t => t.stop());
     audioContext?.close();
-    stream = audioContext = analyserNode = smoothed = null;
+    stream = audioContext = analyserNode = rafId = null;
     listening = false;
-    pitch = 0;
-    yRef  = 0.01;
-    lastABC = null;
-    if (notationDiv) notationDiv.innerHTML = '';
-    if (canvas) drawIdle();
+    micIntensity = 0;
   }
 
-  // ── Animation loop ─────────────────────────────────────────────────────────
+  function drawBackgroundGrid() {
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    const { width: W, height: H } = canvas;
+    ctx.fillStyle = '#000000';
+    ctx.fillRect(0, 0, W, H);
 
-  function animate() {
-    const samples = new Float32Array(FFT_SIZE);
-    analyserNode.getFloatTimeDomainData(samples);
-
-    let sumSq = 0;
-    for (let i = 0; i < samples.length; i++) sumSq += samples[i] * samples[i];
-    const rms = Math.sqrt(sumSq / samples.length);
-
-    const mags = get_spectrum(samples);
-    pitch = rms > SILENCE ? find_fundamental(mags, audioContext.sampleRate) : 0;
-
-    if (!smoothed || smoothed.length !== mags.length) {
-      smoothed = new Float32Array(mags.length);
-    }
-    for (let i = 0; i < smoothed.length; i++) {
-      smoothed[i] = Math.max(mags[i], smoothed[i] * DECAY);
-    }
-
-    let peak = 0;
-    for (let i = 0; i < smoothed.length; i++) if (smoothed[i] > peak) peak = smoothed[i];
-    yRef = Math.max(peak, yRef * Y_DECAY);
-    const yScale = yRef > 0.001 ? 0.88 / yRef : 1.0;
-
-    draw(smoothed, audioContext.sampleRate, yScale);
-    updateNotation();
-    rafId = requestAnimationFrame(animate);
-  }
-
-  // ── Staff notation ─────────────────────────────────────────────────────────
-
-  function updateNotation() {
-    if (!notationDiv || !smoothed || !audioContext) return;
-    if (pitch <= 0) return; // Hold the last rendering during brief silences.
-
-    const abc = buildABCString(pitch, smoothed, audioContext.sampleRate);
-    if (!abc || abc === lastABC) return;
-    lastABC = abc;
-
-    renderAbc(notationDiv, abc, {
-      staffwidth:    190,
-      scale:         1.3,
-      paddingtop:    20,
-      paddingbottom: 20,
-      paddingleft:   15,
-      paddingright:  15,
-      oneSvgPerLine: false,
-    });
-  }
-
-  // ── Canvas helpers ─────────────────────────────────────────────────────────
-
-  function freqToX(freq, W) {
-    return W * Math.log2(Math.max(freq, minFreq) / minFreq) / logRange;
-  }
-
-  function xToFreq(x, W) {
-    return minFreq * Math.pow(2, (x / W) * logRange);
-  }
-
-  function drawGrid(ctx, W, H, plotH) {
+    ctx.strokeStyle = '#333333';
     ctx.lineWidth = 1;
-    for (const frac of [0.25, 0.5, 0.75, 1.0]) {
-      const y = Math.round(plotH * (1 - frac)) + 0.5;
-      ctx.strokeStyle = frac === 1.0 ? '#2a2a2a' : '#1c1c1c';
+    
+    for (let semitone = 0; semitone < 12; semitone++) {
+      const cents = semitone * 100;
+      const y = Math.round(centsToY(cents, H)) + 0.5;
       ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke();
     }
-    ctx.font = '11px monospace';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'alphabetic';
-    for (const f of octaveLabels) {
-      const x = Math.round(freqToX(f, W)) + 0.5;
-      ctx.strokeStyle = '#222';
-      ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, plotH); ctx.stroke();
-      ctx.fillStyle = '#4a4a4a';
-      ctx.fillText(f >= 1000 ? `${f / 1000}k` : String(f), x, H - 5);
-    }
   }
 
-  function draw(mags, sampleRate, yScale) {
-    const ctx     = canvas.getContext('2d');
-    const W       = canvas.width;
-    const H       = canvas.height;
-    const LABEL_H = 20;
-    const plotH   = H - LABEL_H;
-    const N       = mags.length * 2;
+  function animate(timeMs) {
+    if (!listening) return;
+    const dt = (timeMs - lastTimeMs) / 1000.0;
+    lastTimeMs = timeMs;
+    const safeDt = Math.min(dt, 0.1);
+    scrollFraction += safeDt * SCROLL_SPEED_PX_PER_SEC;
 
-    ctx.fillStyle = '#0a0a0a';
-    ctx.fillRect(0, 0, W, H);
-    drawGrid(ctx, W, H, plotH);
+    // Send async DSP request if worker is free
+    if (!activeProcessing && analyserNode) {
+      const samples = new Float32Array(FFT_SIZE);
+      analyserNode.getFloatTimeDomainData(samples);
 
-    // Precompute intonation hue per harmonic bin (O(harmonics), not O(pixels)).
-    const harmHueByBin = new Map();
-    if (pitch > 0) {
-      for (let h = 1; pitch * h <= maxFreq * 1.02; h++) {
-        const bin = Math.round(pitch * h * N / sampleRate);
-        if (bin < mags.length) harmHueByBin.set(bin, intonationHue(pitch * h));
+      // Calculate intensity for main thread meter cheaply
+      let sumSquares = 0;
+      for (let i=0; i<samples.length; i+=16) sumSquares += samples[i]*samples[i];
+      let rms = Math.sqrt(sumSquares / (samples.length/16));
+      micIntensity = Math.min(1.0, rms * 10.0);
+
+      activeProcessing = true;
+      dspWorker.postMessage({
+        type: 'PROCESS',
+        samples,
+        sampleRate: audioContext.sampleRate,
+        hpsEnabled,
+        binsPerOctave: BINS_PER_OCTAVE
+      }, [samples.buffer]); // Transfer buffer for speed
+    }
+
+    // Apply temporal smoothing to display data
+    for (let i = 0; i < BINS_PER_OCTAVE; i++) {
+        // High temporal ease: 80% old frame, 20% new frame
+        displayChromagram[i] = displayChromagram[i] * 0.8 + targetChromagram[i] * 0.2;
+    }
+
+    // Visual scroll bounds
+    if (scrollFraction >= 1.0) {
+      const pixelsToScroll = Math.floor(scrollFraction);
+      scrollFraction -= pixelsToScroll;
+
+      const ctx = canvas.getContext('2d');
+      const { width: W, height: H } = canvas;
+
+      // Shift existing canvas left
+      ctx.drawImage(canvas, pixelsToScroll, 0, W - pixelsToScroll, H, 0, 0, W - pixelsToScroll, H);
+      
+      // Clear right edge
+      ctx.fillStyle = '#000000';
+      ctx.fillRect(W - pixelsToScroll, 0, pixelsToScroll, H);
+
+      // Redraw grid lines on right edge
+      ctx.strokeStyle = '#333333';
+      ctx.lineWidth = 1;
+      for (let semitone = 0; semitone < 12; semitone++) {
+        const y = Math.round(centsToY(semitone * 100, H)) + 0.5;
+        ctx.beginPath(); ctx.moveTo(W - pixelsToScroll, y); ctx.lineTo(W, y); ctx.stroke();
+      }
+
+      // Draw new frame column
+      let maxChrom = 0;
+      for (let i = 0; i < BINS_PER_OCTAVE; i++) {
+        if (displayChromagram[i] > maxChrom) maxChrom = displayChromagram[i];
+      }
+
+      let peak = Math.max(maxChrom, 0.05);
+
+      if (peak > 0) {
+        for (let i = 0; i < BINS_PER_OCTAVE; i++) {
+          let val = (displayChromagram[i] * sensitivity) / peak; 
+          
+          if (val < noiseFloor) continue;
+          
+          let intensity = Math.min(1.0, (val - noiseFloor) / (1.0 - noiseFloor));
+          if (intensity <= 0) continue;
+          
+          const y = Math.floor(centsToY(i, H));
+          ctx.fillStyle = `rgba(255, 255, 255, ${intensity})`;
+          ctx.fillRect(W - pixelsToScroll, y - 1, pixelsToScroll + 1, 3);
+        }
       }
     }
-
-    // ── Spectrum bars ───────────────────────────────────────────────────────
-    for (let x = 0; x < W; x++) {
-      const freq = xToFreq(x, W);
-      const bin  = Math.min(Math.round(freq * N / sampleRate), mags.length - 1);
-      const amp  = Math.min(mags[bin] * yScale, 1.0);
-      if (amp < 0.002) continue;
-
-      const barH = amp * plotH;
-      const hue  = harmHueByBin.get(bin);
-      ctx.fillStyle = hue !== undefined
-        ? `hsl(${hue}, 100%, ${20 + amp * 42}%)`
-        : `hsl(${160 - amp * 25}, 30%, ${12 + amp * 22}%)`;
-      ctx.fillRect(x, plotH - barH, 1, barH);
-    }
-
-    // ── Fundamental frequency vertical line ─────────────────────────────────
-    if (pitch > 0 && pitch >= minFreq && pitch <= maxFreq) {
-      const x = Math.round(freqToX(pitch, W)) + 0.5;
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.35)';
-      ctx.lineWidth   = 1;
-      ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, plotH); ctx.stroke();
-    }
-
-    // ── Note names above each overtone ──────────────────────────────────────
-    if (pitch > 0) {
-      ctx.font         = '14px monospace';
-      ctx.textAlign    = 'center';
-      ctx.textBaseline = 'bottom';
-
-      let lastLabelRight = -Infinity;
-
-      for (let h = 1; pitch * h <= maxFreq * 1.02; h++) {
-        const freq = pitch * h;
-        if (freq < minFreq) continue;
-
-        const x   = freqToX(freq, W);
-        const bin = Math.min(Math.round(freq * N / sampleRate), mags.length - 1);
-        const amp = mags[bin] * yScale;
-        if (amp < 0.08) continue;
-
-        const label     = hzToNoteName(freq);
-        const halfWidth = ctx.measureText(label).width / 2 + 2;
-        if (x - halfWidth < lastLabelRight + 4) continue;
-        lastLabelRight = x + halfWidth;
-
-        const barH  = Math.min(amp, 1.0) * plotH;
-        const labelY = Math.max(plotH - barH - 4, 16);
-        const hue    = intonationHue(freq);
-        ctx.fillStyle = h === 1
-          ? `hsla(${hue}, 100%, 75%, 0.95)`
-          : `hsla(${hue}, 100%, 62%, 0.85)`;
-        ctx.fillText(label, x, labelY);
-      }
-    }
+    rafId = requestAnimationFrame(animate);
   }
-
-  function drawIdle() {
-    const ctx = canvas.getContext('2d');
-    const W   = canvas.width;
-    const H   = canvas.height;
-    ctx.fillStyle = '#0a0a0a';
-    ctx.fillRect(0, 0, W, H);
-    drawGrid(ctx, W, H, H - 20);
-  }
-
-  $: noteName = pitch > 0 ? hzToNoteName(pitch) : null;
 </script>
 
+<svelte:head><title>Tune Everything</title></svelte:head>
+
 <main>
-  <h1>Frequency Analyzer</h1>
-
-  <div class="range-controls">
-    <label>
-      Min
-      <select bind:value={minFreq}>
-        {#each FREQ_OPTIONS.filter(f => f < maxFreq) as f}
-          <option value={f}>{f >= 1000 ? `${f / 1000}k` : f} Hz</option>
-        {/each}
-      </select>
-    </label>
-    <span class="range-sep">–</span>
-    <label>
-      Max
-      <select bind:value={maxFreq}>
-        {#each FREQ_OPTIONS.filter(f => f > minFreq) as f}
-          <option value={f}>{f >= 1000 ? `${f / 1000}k` : f} Hz</option>
-        {/each}
-      </select>
-    </label>
-  </div>
-
-  <div class="analyzer-row">
-
-    <!-- Spectrum plot -->
-    <div class="plot-wrapper">
-      <canvas bind:this={canvas} width="1024" height="320"></canvas>
+  <header>
+    <h1>Tune Everything</h1>
+    <div class="header-controls">
+      <!-- Intensity Meter -->
+      <div class="intensity-meter" aria-label="Microphone Intensity" title="Microphone Intensity">
+        <div class="intensity-fill" style="width: {micIntensity * 100}%"></div>
+      </div>
     </div>
+  </header>
 
-    <!-- Grand staff notation -->
-    <div class="notation-wrapper" bind:this={notationDiv}></div>
-
+  <div class="settings-row">
+    <div class="control-item">
+      <span>HPS:</span>
+      <label class="switch" title="Harmonic Product Spectrum">
+        <input type="checkbox" bind:checked={hpsEnabled} />
+        <span class="slider round"></span>
+      </label>
+    </div>
+    
+    <div class="control-item">
+      <label>Sensitivity ({sensitivity.toFixed(1)}x):
+        <input type="range" min="0.1" max="10.0" step="0.1" bind:value={sensitivity} />
+      </label>
+    </div>
+    
+    <div class="control-item">
+      <label>Noise Floor ({noiseFloor.toFixed(3)}):
+        <input type="range" min="0" max="0.5" step="0.005" bind:value={noiseFloor} />
+      </label>
+    </div>
   </div>
 
-  <div class="pitch-display">
-    {#if noteName}
-      <span class="note">{noteName}</span>
-      <span class="hz">{pitch.toFixed(1)} Hz</span>
-    {:else}
-      <span class="note muted">{listening ? 'no signal' : '—'}</span>
-    {/if}
+  <div class="main-content">
+    <div class="chromagram-wrapper">
+      <div class="note-labels">
+        {#each NOTE_NAMES as name, i (name)}
+          <div class="note-label" style="top: { centsToY(i * 100, 480) }px;">
+            {name}
+          </div>
+        {/each}
+      </div>
+      <div class="canvas-container">
+        <canvas bind:this={canvas} width="1024" height="480"></canvas>
+      </div>
+    </div>
+    
+    <div class="controls">
+      <button class="main-btn" class:stop={listening} on:click={listening ? stopListening : startListening}>
+        {listening ? 'Stop Listening' : 'Start Listening'}
+      </button>
+      {#if error}<div class="error">{error}</div>{/if}
+    </div>
   </div>
-
-  {#if error}
-    <p class="error">{error}</p>
-  {/if}
-
-  <button class:stop={listening} on:click={listening ? stopListening : startListening}>
-    {listening ? 'Stop' : 'Start Listening'}
-  </button>
 </main>
 
 <style>
-  main {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    min-height: 100vh;
-    gap: 1.5rem;
-    font-family: 'Courier New', Courier, monospace;
-    background: #0f0f0f;
-    color: #e0e0e0;
-    padding: 2rem 1rem;
-    box-sizing: border-box;
+  :global(body) { background-color: #121212; color: #e0e0e0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; margin: 0; padding: 0; }
+  main { max-width: 1100px; margin: 0 auto; padding: 20px; }
+  header { display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #333; margin-bottom: 20px; padding-bottom: 10px; }
+  h1 { margin: 0; font-weight: 300; letter-spacing: 0.05em; }
+  
+  .header-controls { display: flex; align-items: center; gap: 20px; }
+  
+  .intensity-meter {
+    width: 120px;
+    height: 12px;
+    background: #333;
+    border-radius: 6px;
+    overflow: hidden;
+    position: relative;
+    border: 1px solid #444;
+  }
+  .intensity-fill {
+    height: 100%;
+    background: linear-gradient(90deg, #4caf50, #ffeb3b, #f44336);
+    transition: width 0.05s linear;
   }
 
-  h1 {
-    font-size: 1rem;
-    letter-spacing: 0.4em;
-    text-transform: uppercase;
-    color: #555;
+  .chromagram-wrapper {
+    display: flex;
+    gap: 10px;
+    margin-bottom: 20px;
+    position: relative;
+  }
+  
+  .note-labels {
+    position: relative;
+    width: 30px;
+    flex-shrink: 0;
+    color: #888;
+    font-size: 14px;
+    user-select: none;
+  }
+  
+  .note-label {
+    position: absolute;
+    transform: translateY(-50%);
+    right: 0;
+  }
+
+  .canvas-container { flex-grow: 1; border: 1px solid #333; border-radius: 4px; overflow: hidden; background: #000; display: flex; width: 100%; max-width: 100%; }
+  canvas { display: block; width: 100%; height: 480px; }
+  
+  .controls { display: flex; gap: 20px; align-items: center; justify-content: center; }
+  .main-btn { background-color: #2196f3; color: white; border: none; border-radius: 4px; padding: 12px 32px; font-size: 16px; cursor: pointer; transition: background-color 0.2s; font-weight: bold; }
+  .main-btn:hover { background-color: #1976d2; }
+  .main-btn.stop { background-color: #f44336; }
+  .main-btn.stop:hover { background-color: #d32f2f; }
+  
+  .error { color: #f44336; }
+  
+  .settings-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 20px;
+    align-items: center;
+    background: #1e1e1e;
+    padding: 15px 20px;
+    border-radius: 8px;
+    margin-bottom: 20px;
+    border: 1px solid #333;
+  }
+
+  .control-item {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .control-item label {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    white-space: nowrap;
     margin: 0;
   }
 
-  /* ── Plot + staff side-by-side row ────────────────────────────────────── */
-
-  .analyzer-row {
-    display: flex;
-    flex-direction: row;
-    gap: 12px;
-    width: 100%;
-    max-width: 1300px;
-    align-items: stretch;
+  .control-item input[type="range"] {
+    width: 150px;
   }
 
-  .plot-wrapper {
-    flex: 1;
-    min-width: 0;
-    border: 1px solid #222;
-    border-radius: 6px;
-    overflow: hidden;
+  /* Toggle Switch styling */
+  .switch {
+    position: relative;
+    display: inline-block;
+    width: 44px;
+    height: 24px;
   }
 
-  canvas {
-    display: block;
-    width: 100%;
+  .switch input { 
+    opacity: 0;
+    width: 0;
+    height: 0;
   }
 
-  /* The notation panel sits beside the canvas. align-items:stretch on the
-     parent row makes it fill the same height as the plot. The staff SVG is
-     then centred vertically with justify-content:center. */
-  .notation-wrapper {
-    width: 240px;
-    flex-shrink: 0;
-    background: #ffffff;
-    color: black;
-    border: 1px solid #888;
-    border-radius: 6px;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    padding: 0;
-    overflow: hidden;
-  }
-
-  /* Let abcjs's SVG fill the panel width; height is intrinsic.
-     flex-shrink:0 stops the SVG from being squashed when the wrapper is
-     taller than the SVG's own content height. */
-  .notation-wrapper :global(svg) {
-    display: block;
-    width: 100%;
-    height: auto;
-    flex-shrink: 0;
-  }
-
-  /* ── Pitch readout ────────────────────────────────────────────────────── */
-
-  .pitch-display {
-    display: flex;
-    align-items: baseline;
-    gap: 1rem;
-    background: #141414;
-    border: 1px solid #222;
-    border-radius: 8px;
-    padding: 0.75rem 2rem;
-    min-width: 260px;
-    justify-content: center;
-  }
-
-  .note {
-    font-size: 2.8rem;
-    font-weight: bold;
-    color: #00ff88;
-    line-height: 1;
-    letter-spacing: 0.04em;
-    min-width: 3.5ch;
-    text-align: center;
-  }
-
-  .note.muted { color: #333; font-size: 2rem; }
-
-  .hz {
-    font-size: 1.1rem;
-    color: #888;
-    letter-spacing: 0.05em;
-  }
-
-  /* ── Range controls ───────────────────────────────────────────────────── */
-
-  .range-controls {
-    display: flex;
-    align-items: center;
-    gap: 0.75rem;
-    font-size: 0.8rem;
-    color: #666;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
-  }
-
-  .range-controls label {
-    display: flex;
-    align-items: center;
-    gap: 0.4rem;
-  }
-
-  .range-controls select {
-    background: #1a1a1a;
-    color: #aaa;
-    border: 1px solid #333;
-    border-radius: 4px;
-    padding: 0.25rem 0.4rem;
-    font-family: inherit;
-    font-size: 0.8rem;
+  .slider {
+    position: absolute;
     cursor: pointer;
-    appearance: none;
-    -webkit-appearance: none;
+    top: 0;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    background-color: #444;
+    transition: .4s;
   }
 
-  .range-controls select:hover { border-color: #555; }
-  .range-controls select:focus { outline: none; border-color: #00ff88; }
-
-  .range-sep {
-    color: #444;
-    font-size: 1rem;
+  .slider:before {
+    position: absolute;
+    content: "";
+    height: 18px;
+    width: 18px;
+    left: 3px;
+    bottom: 3px;
+    background-color: white;
+    transition: .4s;
   }
 
-  /* ── Controls ─────────────────────────────────────────────────────────── */
-
-  button {
-    background: #00ff88;
-    color: #0a0a0a;
-    border: none;
-    border-radius: 6px;
-    padding: 0.75rem 2.5rem;
-    font-family: inherit;
-    font-size: 0.9rem;
-    font-weight: bold;
-    letter-spacing: 0.15em;
-    text-transform: uppercase;
-    cursor: pointer;
-    transition: background 0.15s, transform 0.1s;
+  input:checked + .slider {
+    background-color: #4CAF50;
   }
 
-  button:hover  { background: #00e07a; }
-  button:active { transform: scale(0.97); }
-  button.stop       { background: #333; color: #aaa; }
-  button.stop:hover { background: #444; }
+  input:focus + .slider {
+    box-shadow: 0 0 1px #4CAF50;
+  }
 
-  .error {
-    color: #ff5555;
-    background: #2a0000;
-    border: 1px solid #550000;
-    border-radius: 6px;
-    padding: 0.5rem 1rem;
-    font-size: 0.85rem;
-    max-width: 480px;
-    text-align: center;
+  input:checked + .slider:before {
+    transform: translateX(20px);
+  }
+
+  .slider.round {
+    border-radius: 24px;
+  }
+
+  .slider.round:before {
+    border-radius: 50%;
+  }
+
+  @media (max-width: 768px) {
+    .settings-row { flex-direction: column; align-items: flex-start; gap: 10px; }
+    .control-item { width: 100%; justify-content: space-between; }
+    .control-item input[type="range"] { width: 50%; }
   }
 </style>

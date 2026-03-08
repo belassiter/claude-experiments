@@ -12,7 +12,6 @@
     "verify": "npm run lint && npm run test && npm run build"
   },
   "dependencies": {
-    "abcjs": "^6.0.0",
     "svelte": "^4.2.0"
   },
   "devDependencies": {

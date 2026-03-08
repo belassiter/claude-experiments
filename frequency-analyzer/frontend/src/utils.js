@@ -1,0 +1,1 @@
+export function centsToY(cents, height) { let normalized = cents; if (normalized > 1150) normalized -= 1200; const fraction = (normalized + 50) / 1200; return height - (fraction * height); }
