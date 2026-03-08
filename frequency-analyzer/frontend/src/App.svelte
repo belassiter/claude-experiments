@@ -26,16 +26,40 @@
   let displayChromagram = new Float32Array(BINS_PER_OCTAVE);
   let targetChromagram = new Float32Array(BINS_PER_OCTAVE);
 
-  // Settings
+  // Settings - Visualization
   let hpsEnabled = true;
   let noiseFloor = 0.05;
   let sensitivity = 1.0;
+  let gamma = 1.0;
+  let agcRelease = 500;
+
+  // Settings - DSP Algorithms
+  let hpsHarmonics = 4;
+  let hpsFalloff = 1.0;
+  let spectralGate = 0.0;
+  let gaussianFocus = 1.0;
+  let aWeighting = false;
+  
+  let currentPeak = 0.05;
 
   let lastTimeMs = 0;
   let scrollFraction = 0;
   
   // Realtime intensity (0.0 to 1.0)
   let micIntensity = 0;
+  
+  // Realtime performance metrics
+  let lastStatTime = performance.now();
+  let framesThisSec = 0;
+  let workersThisSec = 0;
+  let displayFps = 0;
+  let analysisFps = 0;
+  
+  // DSP load smoothing (10 Hz update)
+  let dspTimeSum = 0;
+  let dspTimeCount = 0;
+  let displayDspTimeMs = 0;
+  let lastDspStatTime = performance.now();
 
   const NOTE_NAMES = ['C','C#','D','Eb','E','F','F#','G','G#','A','Bb','B'];
 
@@ -51,6 +75,9 @@
       } else if (e.data.type === 'RESULT') {
         activeProcessing = false;
         targetChromagram = e.data.chromagram;
+        dspTimeSum += e.data.computeTimeMs;
+        dspTimeCount++;
+        workersThisSec++;
       }
     };
     dspWorker.postMessage({ type: 'INIT' });
@@ -112,6 +139,26 @@
 
   function animate(timeMs) {
     if (!listening) return;
+
+    // Stats tracking
+    framesThisSec++;
+    if (timeMs - lastStatTime >= 1000) {
+      displayFps = Math.round((framesThisSec * 1000) / (timeMs - lastStatTime));
+      analysisFps = Math.round((workersThisSec * 1000) / (timeMs - lastStatTime));
+      framesThisSec = 0;
+      workersThisSec = 0;
+      lastStatTime = timeMs;
+    }
+
+    if (timeMs - lastDspStatTime >= 100) {
+      if (dspTimeCount > 0) {
+        displayDspTimeMs = dspTimeSum / dspTimeCount;
+        dspTimeSum = 0;
+        dspTimeCount = 0;
+      }
+      lastDspStatTime = timeMs;
+    }
+
     const dt = (timeMs - lastTimeMs) / 1000.0;
     lastTimeMs = timeMs;
     const safeDt = Math.min(dt, 0.1);
@@ -134,7 +181,12 @@
         samples,
         sampleRate: audioContext.sampleRate,
         hpsEnabled,
-        binsPerOctave: BINS_PER_OCTAVE
+        binsPerOctave: BINS_PER_OCTAVE,
+        hpsHarmonics,
+        hpsFalloff,
+        spectralGate,
+        gaussianFocus,
+        aWeighting
       }, [samples.buffer]); // Transfer buffer for speed
     }
 
@@ -168,12 +220,22 @@
       }
 
       // Draw new frame column
-      let maxChrom = 0;
+      let framePeak = 0;
       for (let i = 0; i < BINS_PER_OCTAVE; i++) {
-        if (displayChromagram[i] > maxChrom) maxChrom = displayChromagram[i];
+        if (displayChromagram[i] > framePeak) framePeak = displayChromagram[i];
       }
 
-      let peak = Math.max(maxChrom, 0.05);
+      // Smooth Auto-Gain / AGC Peak calculation
+      let dtMs = safeDt * 1000;
+      if (framePeak > currentPeak) {
+        currentPeak = framePeak; // instant attack
+      } else {
+        // exponential release
+        let decay = Math.pow(0.5, dtMs / agcRelease);
+        currentPeak = Math.max(framePeak, currentPeak * decay, 0.001);
+      }
+      
+      let peak = Math.max(currentPeak, 0.05);
 
       if (peak > 0) {
         for (let i = 0; i < BINS_PER_OCTAVE; i++) {
@@ -183,6 +245,10 @@
           
           let intensity = Math.min(1.0, (val - noiseFloor) / (1.0 - noiseFloor));
           if (intensity <= 0) continue;
+          
+          if (gamma !== 1.0) {
+            intensity = Math.pow(intensity, gamma);
+          }
           
           const y = Math.floor(centsToY(i, H));
           ctx.fillStyle = `rgba(255, 255, 255, ${intensity})`;
@@ -207,25 +273,82 @@
     </div>
   </header>
 
-  <div class="settings-row">
-    <div class="control-item">
-      <span>HPS:</span>
-      <label class="switch" title="Harmonic Product Spectrum">
-        <input type="checkbox" bind:checked={hpsEnabled} />
-        <span class="slider round"></span>
-      </label>
+  <div class="settings-container">
+    <!-- DSP Settings Row -->
+    <div class="settings-group">
+      <div class="settings-label">Processing (DSP)</div>
+      
+      <div class="settings-row">
+        <div class="control-item">
+          <span>HPS:</span>
+          <label class="switch" title="Harmonic Product Spectrum">
+            <input type="checkbox" bind:checked={hpsEnabled} />
+            <span class="slider round"></span>
+          </label>
+        </div>
+        
+        <div class="control-item">
+          <label>HPS Harmonics ({hpsHarmonics})
+            <input type="range" min="1" max="8" step="1" bind:value={hpsHarmonics} />
+          </label>
+        </div>
+
+        <div class="control-item">
+          <label>HPS Falloff ({hpsFalloff.toFixed(2)})
+            <input type="range" min="0" max="1.0" step="0.05" bind:value={hpsFalloff} />
+          </label>
+        </div>
+        
+        <div class="control-item">
+          <label class="toggle-label" title="Applies standard A-Weighting audio curve to roll off muddy low-frequencies">
+            <input type="checkbox" bind:checked={aWeighting} style="margin-right: 4px;"/>
+            A-Weighting
+          </label>
+        </div>
+
+        <div class="control-item">
+          <label>Gate ({spectralGate.toFixed(3)})
+            <input type="range" min="0" max="0.1" step="0.001" bind:value={spectralGate} />
+          </label>
+        </div>
+
+        <div class="control-item" title="Higher focus generates thinner tracking lines">
+          <label>Focus ({gaussianFocus.toFixed(1)}x)
+            <input type="range" min="0.1" max="4.0" step="0.1" bind:value={gaussianFocus} />
+          </label>
+        </div>
+      </div>
     </div>
-    
-    <div class="control-item">
-      <label>Sensitivity ({sensitivity.toFixed(1)}x):
-        <input type="range" min="0.1" max="10.0" step="0.1" bind:value={sensitivity} />
-      </label>
-    </div>
-    
-    <div class="control-item">
-      <label>Noise Floor ({noiseFloor.toFixed(3)}):
-        <input type="range" min="0" max="0.5" step="0.005" bind:value={noiseFloor} />
-      </label>
+
+    <!-- Display Settings Row -->
+    <div class="settings-group">
+      <div class="settings-label">Display & Mapping</div>
+      
+      <div class="settings-row">
+        <div class="control-item">
+          <label>Sensitivity ({sensitivity.toFixed(1)}x):
+            <input type="range" min="0.1" max="10.0" step="0.1" bind:value={sensitivity} />
+          </label>
+        </div>
+        
+        <div class="control-item">
+          <label>Noise Floor ({noiseFloor.toFixed(3)}):
+            <input type="range" min="0" max="0.5" step="0.005" bind:value={noiseFloor} />
+          </label>
+        </div>
+
+        <div class="control-item" title="Applies a power curve to the intensity contrast">
+          <label>Gamma ({gamma.toFixed(1)})
+            <input type="range" min="0.1" max="4.0" step="0.1" bind:value={gamma} />
+          </label>
+        </div>
+
+        <div class="control-item" title="Time taken for the auto-gain normalization to release back to noise floor">
+          <label>AGC Release ({agcRelease}ms)
+            <input type="range" min="10" max="2000" step="10" bind:value={agcRelease} />
+          </label>
+        </div>
+      </div>
     </div>
   </div>
 
@@ -238,8 +361,8 @@
           </div>
         {/each}
       </div>
-      <div class="canvas-container">
-        <canvas bind:this={canvas} width="1024" height="480"></canvas>
+      <div class="canvas-container" bind:clientWidth={canvasWidth}>
+        <canvas bind:this={canvas} height="480"></canvas>
       </div>
     </div>
     
@@ -250,11 +373,17 @@
       {#if error}<div class="error">{error}</div>{/if}
     </div>
   </div>
+
+  <div class="stats-overlay">
+    <div>Audio Analysis Frequency: {analysisFps} Hz</div>
+    <div>Frame Rate: {displayFps} Hz</div>
+    <div>DSP Load: {displayDspTimeMs.toFixed(1)} ms</div>
+  </div>
 </main>
 
 <style>
   :global(body) { background-color: #121212; color: #e0e0e0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; margin: 0; padding: 0; }
-  main { max-width: 1100px; margin: 0 auto; padding: 20px; }
+  main { width: 100%; box-sizing: border-box; padding: 20px; }
   header { display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #333; margin-bottom: 20px; padding-bottom: 10px; }
   h1 { margin: 0; font-weight: 300; letter-spacing: 0.05em; }
   
@@ -308,16 +437,34 @@
   
   .error { color: #f44336; }
   
+  .settings-container {
+    display: flex;
+    flex-direction: column;
+    gap: 15px;
+    margin-bottom: 20px;
+  }
+
+  .settings-group {
+    background: #1e1e1e;
+    padding: 15px 20px;
+    border-radius: 8px;
+    border: 1px solid #333;
+  }
+
+  .settings-label {
+    font-size: 13px;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: #888;
+    margin-bottom: 12px;
+    font-family: monospace;
+  }
+
   .settings-row {
     display: flex;
     flex-wrap: wrap;
     gap: 20px;
     align-items: center;
-    background: #1e1e1e;
-    padding: 15px 20px;
-    border-radius: 8px;
-    margin-bottom: 20px;
-    border: 1px solid #333;
   }
 
   .control-item {
@@ -392,6 +539,28 @@
 
   .slider.round:before {
     border-radius: 50%;
+  }
+
+  .stats-overlay {
+    position: fixed;
+    bottom: 15px;
+    right: 15px;
+    font-family: monospace;
+    font-size: 13px;
+    color: #00ff00;
+    text-align: right;
+    background: rgba(0, 0, 0, 0.7);
+    padding: 10px;
+    border-radius: 6px;
+    border: 1px solid #333;
+    pointer-events: none;
+    z-index: 1000;
+  }
+  .stats-overlay div {
+    margin-bottom: 4px;
+  }
+  .stats-overlay div:last-child {
+    margin-bottom: 0;
   }
 
   @media (max-width: 768px) {

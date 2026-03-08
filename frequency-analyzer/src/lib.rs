@@ -2,12 +2,32 @@ use wasm_bindgen::prelude::*;
 use rustfft::{FftPlanner, num_complex::Complex};
 use std::f32::consts::PI;
 
+fn a_weight(f: f32) -> f32 {
+    let f2 = f * f;
+    let c1 = 12200.0_f32.powi(2);
+    let c2 = 20.6_f32.powi(2);
+    let c3 = 107.7_f32.powi(2);
+    let c4 = 737.9_f32.powi(2);
+    
+    let num = c1 * f2 * f2;
+    let den = (f2 + c2) * ((f2 + c3) * (f2 + c4)).sqrt() * (f2 + c1);
+    
+    // Normalize to approx 1.0 at 1kHz. 
+    // Actual A-weighting standard adds 2.0 dB at 1kHz which equates to multiplying by 1.2589
+    (num / den) * 1.2589
+}
+
 #[wasm_bindgen]
 pub fn compute_chromagram(
     samples: &[f32],
     sample_rate: f32,
     hps_enabled: bool,
-    bins_per_octave: usize
+    bins_per_octave: usize,
+    hps_harmonics: usize,
+    hps_falloff: f32,
+    spectral_gate: f32,
+    gaussian_focus: f32,
+    a_weighting: bool
 ) -> Vec<f32> {
     let n = samples.len();
     if n < 2 {
@@ -39,9 +59,10 @@ pub fn compute_chromagram(
     
     // Gaussian spread config
     let scale_cents = bins_per_octave as f32 / 1200.0;
-    // With ultra-high zero-pad density, we can use a tighter sub-bin standard deviation
-    let sigma_cents = 6.0 * scale_cents; 
-    let window_cents = (25.0 * scale_cents).ceil() as isize;
+    // Apply focus multiplier to the standard deviation
+    let focus = gaussian_focus.max(0.01);
+    let sigma_cents = (6.0 / focus) * scale_cents; 
+    let window_cents = (25.0 * scale_cents / focus).ceil() as isize;
 
     for k in 1..half {
         let freq = k as f32 * sample_rate / pad_size as f32;
@@ -49,9 +70,14 @@ pub fn compute_chromagram(
             continue;
         }
 
-        let mag = buffer[k].norm() * scale;
-        if mag <= 0.0001 {
-            continue; // Cull tiny energies for speed
+        let mut mag = buffer[k].norm() * scale;
+        
+        if a_weighting {
+            mag *= a_weight(freq);
+        }
+
+        if mag <= spectral_gate || mag <= 0.0001 {
+            continue; 
         }
 
         let octaves_above_c0 = (freq / c0_freq).log2();
@@ -74,19 +100,23 @@ pub fn compute_chromagram(
 
     let mut hps_spectrum = log_spectrum.clone();
     if hps_enabled {
-        const HARMONICS: usize = 4;
+        let harmonics = hps_harmonics.max(1);
         for i in 0..total_cents {
             let mut intensity = log_spectrum[i];
             if intensity > 0.0 {
-                for h in 2..=HARMONICS {
+                for h in 2..=harmonics {
                     // In log frequency, multiplying by harmonic h adds log2(h) octaves
                     let shift = (bins_per_octave as f32 * (h as f32).log2()).round() as usize;
                     let harm_idx = i + shift;
                     if harm_idx < total_cents {
-                        intensity *= log_spectrum[harm_idx];
+                        let val = log_spectrum[harm_idx];
+                        let weight = hps_falloff.powi((h - 1) as i32);
+                        // Blend between multiplying by 1.0 (no effect) and multiplying by val (full effect)
+                        let blended_val = 1.0 + weight * (val - 1.0);
+                        intensity *= blended_val;
                     }
                 }
-                hps_spectrum[i] = intensity.powf(1.0 / HARMONICS as f32);
+                hps_spectrum[i] = intensity.powf(1.0 / harmonics as f32);
             }
         }
     }

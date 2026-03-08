@@ -10,17 +10,41 @@ self.onmessage = async (e) => {
         }
         self.postMessage({ type: 'READY' });
     } else if (e.data.type === 'PROCESS' && initialized) {
-        const { samples, sampleRate, hpsEnabled, binsPerOctave } = e.data;
+        const { 
+            samples, 
+            sampleRate, 
+            hpsEnabled, 
+            binsPerOctave,
+            hpsHarmonics,
+            hpsFalloff,
+            spectralGate,
+            gaussianFocus,
+            aWeighting 
+        } = e.data;
+        
+        const startMs = performance.now();
         
         // Execute the heavy zero-padded FFT and HPS entirely off the main thread
-        const chromagram = compute_chromagram(samples, sampleRate, hpsEnabled, binsPerOctave);
+        const chromagram = compute_chromagram(
+            samples, 
+            sampleRate, 
+            hpsEnabled, 
+            binsPerOctave,
+            hpsHarmonics,
+            hpsFalloff,
+            spectralGate,
+            gaussianFocus,
+            aWeighting
+        );
+        
+        const computeTimeMs = performance.now() - startMs;
         
         // WASM returns a View. Copying it into a new buffer prevents memory detatchment issues 
         // and enables us to cleanly Transfer the ArrayBuffer back to the Main Thread.
         const transferrable = new Float32Array(chromagram);
         
         self.postMessage(
-            { type: 'RESULT', chromagram: transferrable }, 
+            { type: 'RESULT', chromagram: transferrable, computeTimeMs }, 
             [transferrable.buffer]
         );
     }

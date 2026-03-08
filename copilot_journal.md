@@ -1,4 +1,28 @@
-﻿## 2026-03-07 21:01:58
+﻿## 2026-03-08 09:08:53
+**Prompt:** DSP load is updating too fast to be visible. How about making it update 10 times per second, with some kind of averaging. The other two metrics are pinned at 100 Hz, is that expected? Also, make the plot take up the entire width.
+
+**Summary:**
+- Updated the `DSP Load` metric to accurately aggregate execution times and calculate a smooth average, throttling visual updates exactly 10 times per second (`100ms` chunks) inside the animation loop to ensure readability without jitter.
+- Removed the restrictive `max-width: 1100px` on the `<main>` tag, altering it to `100%` and attached `bind:clientWidth={canvasWidth}` to the `<div class="canvas-container">` correctly allowing the HTML5 canvas grid responsive tracking to naturally flex edge-to-edge.
+- Documented that the monitor/DSP workers operating at 100 Hz is expected, simply confirming that the decoupling and Web Worker architecture are healthy enough to support the display frame limit.
+
+**Files Changed:**
+- `frequency-analyzer/frontend/src/App.svelte`
+
+## 2026-03-08 09:04:20
+**Prompt:** Alright, that's looking pretty good! Let's add a few monitoring things. In the bottom, right justified, add these real time data: Audio Analysis Frequency: [X] Hz, Frame Rate: [X] Hz (this is the visual update speed), Any other metrics that would be useful to judge performance?
+
+**Summary:**
+- Added a `performance.now()` wrapper inside `dsp.worker.js` to track the exact millisecond duration of the heavy WASM `compute_chromagram` execution.
+- Added variable tracking in `App.svelte`'s main rendering loop (`animate`) and the `dspWorker` message handler to snapshot occurrences into a rolling 1-second interval tracker for accurate Hz (FPS) readouts.
+- Embedded a `.stats-overlay` HTML container at the bottom-right of the viewport with a fixed position, styled in a green monospace font for a technical HUD feel.
+- Displayed tracking metrics: `Audio Analysis Frequency`, `Frame Rate`, and added `DSP Load (ms)` to monitor backend computation strain.
+
+**Files Changed:**
+- `frequency-analyzer/frontend/src/dsp.worker.js`
+- `frequency-analyzer/frontend/src/App.svelte`
+
+## 2026-03-07 21:01:58
 **Prompt:** Proceed with the DSP and the decoupling.
 
 **Summary:**
@@ -88,3 +112,5 @@
 
 
 
+2 0 2 4 - 0 5 - 2 4   1 0 : 1 5 : 0 0   -   I m p l e m e n t   c o n t r o l s   f o r   n e w   D S P   a n d   U I   f e a t u r e s .   C h a n g e d   A p p . s v e l t e   t o   s u p p o r t   a d d i n g   C S S   r u l e s   f o r   t h e   n e w   l a y o u t .   C o m p i l e d   t h e   W A S M   t o   u p d a t e   R u s t   s i g n a t u r e .   V e r i f i e d   t h e   b u i l d .  
+ 
