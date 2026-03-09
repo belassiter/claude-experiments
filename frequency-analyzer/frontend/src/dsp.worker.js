@@ -19,24 +19,28 @@ self.onmessage = async (e) => {
             hpsFalloff,
             spectralGate,
             gaussianFocus,
-            aWeighting 
+            aWeighting,
+            peakPicking,
+            magExponent
         } = e.data;
-        
+
         const startMs = performance.now();
-        
+
         // Execute the heavy zero-padded FFT and HPS entirely off the main thread
         const chromagram = compute_chromagram(
-            samples, 
-            sampleRate, 
-            hpsEnabled, 
+            samples,
+            sampleRate,
+            hpsEnabled,
             binsPerOctave,
             hpsHarmonics,
             hpsFalloff,
             spectralGate,
             gaussianFocus,
-            aWeighting
+            aWeighting,
+            peakPicking,
+            magExponent
         );
-        
+
         const computeTimeMs = performance.now() - startMs;
         
         // WASM returns a View. Copying it into a new buffer prevents memory detatchment issues 

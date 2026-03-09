@@ -27,7 +27,9 @@ pub fn compute_chromagram(
     hps_falloff: f32,
     spectral_gate: f32,
     gaussian_focus: f32,
-    a_weighting: bool
+    a_weighting: bool,
+    peak_picking: bool,
+    mag_exponent: f32
 ) -> Vec<f32> {
     let n = samples.len();
     if n < 2 {
@@ -71,7 +73,19 @@ pub fn compute_chromagram(
         }
 
         let mut mag = buffer[k].norm() * scale;
-        
+
+        if peak_picking && (k > 0 && k < half - 1) {
+            let prev_mag = buffer[k - 1].norm() * scale;
+            let next_mag = buffer[k + 1].norm() * scale;
+            if mag < prev_mag || mag < next_mag {
+                continue;
+            }
+        }
+
+        if mag_exponent != 1.0 {
+            mag = mag.powf(mag_exponent);
+        }
+
         if a_weighting {
             mag *= a_weight(freq);
         }

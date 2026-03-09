@@ -29,7 +29,8 @@
   // Settings - Visualization
   let hpsEnabled = true;
   let noiseFloor = 0.05;
-  let sensitivity = 1.0;
+  let blackLevel = 0.0;
+  let sensitivity = 2.4;
   let gamma = 1.0;
   let agcRelease = 500;
 
@@ -39,6 +40,8 @@
   let spectralGate = 0.0;
   let gaussianFocus = 1.0;
   let aWeighting = false;
+  let peakPicking = true;
+  let magExponent = 1.2;
   
   let currentPeak = 0.05;
 
@@ -186,7 +189,9 @@
         hpsFalloff,
         spectralGate,
         gaussianFocus,
-        aWeighting
+        aWeighting,
+        peakPicking,
+        magExponent
       }, [samples.buffer]); // Transfer buffer for speed
     }
 
@@ -249,9 +254,16 @@
           if (gamma !== 1.0) {
             intensity = Math.pow(intensity, gamma);
           }
-          
+
+          if (blackLevel > 0.0) {
+            if (intensity < blackLevel) continue;
+            // Rescale so values starting at blackLevel smoothly ramp up from 0
+            intensity = (intensity - blackLevel) / (1.0 - blackLevel);
+          }
+
           const y = Math.floor(centsToY(i, H));
-          ctx.fillStyle = `rgba(255, 255, 255, ${intensity})`;
+            const hue = (i / BINS_PER_OCTAVE) * 360;
+            ctx.fillStyle = `hsla(${hue}, 100%, 65%, ${intensity})`;
           ctx.fillRect(W - pixelsToScroll, y - 1, pixelsToScroll + 1, 3);
         }
       }
@@ -317,11 +329,20 @@
             <input type="range" min="0.1" max="4.0" step="0.1" bind:value={gaussianFocus} />
           </label>
         </div>
-      </div>
-    </div>
-
-    <!-- Display Settings Row -->
-    <div class="settings-group">
+          
+          <div class="control-item">
+            <span>Peak Picking:</span>
+            <label class="switch" title="Isolate spectral peaks">
+              <input type="checkbox" bind:checked={peakPicking} />
+              <span class="slider round"></span>
+            </label>
+          </div>
+          
+          <div class="control-item" title="Sharpen magnitude values">
+            <label>Mag Exp ({magExponent.toFixed(2)})
+              <input type="range" min="0.5" max="3.0" step="0.1" bind:value={magExponent} />
+            </label>
+          </div>
       <div class="settings-label">Display & Mapping</div>
       
       <div class="settings-row">
@@ -342,7 +363,11 @@
             <input type="range" min="0.1" max="4.0" step="0.1" bind:value={gamma} />
           </label>
         </div>
-
+          <div class="control-item" title="Cut off low-intensity visual pixels">
+            <label>Black Level ({blackLevel.toFixed(2)})
+              <input type="range" min="0" max="0.9" step="0.05" bind:value={blackLevel} />
+            </label>
+          </div>
         <div class="control-item" title="Time taken for the auto-gain normalization to release back to noise floor">
           <label>AGC Release ({agcRelease}ms)
             <input type="range" min="10" max="2000" step="10" bind:value={agcRelease} />

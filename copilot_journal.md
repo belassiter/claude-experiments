@@ -1,4 +1,24 @@
-﻿## 2026-03-08 09:08:53
+2026-03-08 15:29:04 - Implemented a rainbow color spectrum across the chromagram Y-Axis based on musical pitch class.
+User prompt: "Ok, let's add a color spectrum across the y-axis to the chromagram data. C starts as red, proceeding across the rainbow orange, yellow, etc, to B as purple."
+Summary: Added a hue calculation based on the octave bin index to dynamically assign color using HSLA.
+Files changed:
+- frequency-analyzer/frontend/src/App.svelte
+
+2026-03-08 14:54:40 - Update default app settings based on Peak Picking and Mag Exponent.
+User prompt: "Alright, Peak Picking definitely helped. Let's make that default ON. Mag Exp default 1.2. Sensitivity default 2.4x. Also, why do I need to bump up the sensitivity with these settings?"
+Summary: Changed default variable assignments in App.svelte for peakPicking, magExponent, and sensitivity.
+Files changed:
+- frequency-analyzer/frontend/src/App.svelte
+
+2026-03-08 14:44:41 - Implement parameters to control the spread of the pitch.
+User prompt: "How about implementing all of them? I want the default settings to be how it operates now, but I have toggles or sliders to adjust those new parameters as well."
+Summary: Added Peak Picking boolean to isolate local maxes in DSP. Added Magnitude Exponent slider in DSP to sharpen specific frequencies. Added Black Level to visually cull frequencies below an intensity ratio.
+Files changed:
+- frequency-analyzer/src/lib.rs
+- frequency-analyzer/frontend/src/dsp.worker.js
+- frequency-analyzer/frontend/src/App.svelte
+
+## 2026-03-08 09:08:53
 **Prompt:** DSP load is updating too fast to be visible. How about making it update 10 times per second, with some kind of averaging. The other two metrics are pinned at 100 Hz, is that expected? Also, make the plot take up the entire width.
 
 **Summary:**
@@ -114,3 +134,5 @@
 
 2 0 2 4 - 0 5 - 2 4   1 0 : 1 5 : 0 0   -   I m p l e m e n t   c o n t r o l s   f o r   n e w   D S P   a n d   U I   f e a t u r e s .   C h a n g e d   A p p . s v e l t e   t o   s u p p o r t   a d d i n g   C S S   r u l e s   f o r   t h e   n e w   l a y o u t .   C o m p i l e d   t h e   W A S M   t o   u p d a t e   R u s t   s i g n a t u r e .   V e r i f i e d   t h e   b u i l d .  
  
+
+
