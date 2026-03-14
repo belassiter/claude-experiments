@@ -29,7 +29,8 @@ pub fn compute_chromagram(
     gaussian_focus: f32,
     a_weighting: bool,
     peak_picking: bool,
-    mag_exponent: f32
+    mag_exponent: f32,
+    blackman_harris: bool
 ) -> Vec<f32> {
     let n = samples.len();
     if n < 2 {
@@ -42,7 +43,12 @@ pub fn compute_chromagram(
     let mut buffer = vec![Complex { re: 0.0, im: 0.0 }; pad_size];
 
     for i in 0..n {
-        let window = 0.5 * (1.0 - (2.0 * PI * i as f32 / (n - 1) as f32).cos());
+        let x = 2.0 * PI * i as f32 / (n - 1) as f32;
+        let window = if blackman_harris {
+            0.35875 - 0.48829 * x.cos() + 0.14128 * (2.0 * x).cos() - 0.01168 * (3.0 * x).cos()
+        } else {
+            0.5 * (1.0 - x.cos())
+        };
         buffer[i].re = samples[i] * window;
     }
 
@@ -102,13 +108,17 @@ pub fn compute_chromagram(
             continue;
         }
 
-        let start_idx = (center_idx - window_cents).max(0);
-        let end_idx = (center_idx + window_cents).min(total_cents as isize - 1);
+        if gaussian_focus > 0.0 {
+            let start_idx = (center_idx - window_cents).max(0);
+            let end_idx = (center_idx + window_cents).min(total_cents as isize - 1);
 
-        for idx in start_idx..=end_idx {
-            let diff = idx as f32 - center_float;
-            let weight = (- (diff * diff) / (2.0 * sigma_cents * sigma_cents)).exp();
-            log_spectrum[idx as usize] += mag * weight;
+            for idx in start_idx..=end_idx {
+                let diff = idx as f32 - center_float;
+                let weight = (- (diff * diff) / (2.0 * sigma_cents * sigma_cents)).exp();
+                log_spectrum[idx as usize] += mag * weight;
+            }
+        } else {
+            log_spectrum[center_idx as usize] += mag;
         }
     }
 
@@ -139,7 +149,7 @@ pub fn compute_chromagram(
     // Fold the 10-octave continuous representation down into 1 octave
     for i in 0..total_cents {
         let bin = i % bins_per_octave;
-        chromagram[bin] += hps_spectrum[i];
+        chromagram[bin] = f32::max(chromagram[bin], hps_spectrum[i]);
     }
     
     chromagram
@@ -261,7 +271,7 @@ pub fn get_chromagram(
     // Fold the 10-octave continuous representation down into 1 octave
     for i in 0..total_cents {
         let bin = i % bins_per_octave;
-        chromagram[bin] += hps_spectrum[i];
+        chromagram[bin] = f32::max(chromagram[bin], hps_spectrum[i]);
     }
 
     chromagram

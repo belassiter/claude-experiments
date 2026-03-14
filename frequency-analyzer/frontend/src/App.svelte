@@ -27,21 +27,23 @@
   let targetChromagram = new Float32Array(BINS_PER_OCTAVE);
 
   // Settings - Visualization
-  let hpsEnabled = true;
   let noiseFloor = 0.05;
   let blackLevel = 0.0;
   let sensitivity = 2.4;
   let gamma = 1.0;
-  let agcRelease = 500;
+  let agcEnabled = true;
+  let agcRelease = 2000;
 
   // Settings - DSP Algorithms
-  let hpsHarmonics = 4;
+  let hpsEnabled = true;
+  let hpsHarmonics = 6;
   let hpsFalloff = 1.0;
   let spectralGate = 0.0;
-  let gaussianFocus = 1.0;
+  let gaussianFocus = 2.0;
   let aWeighting = false;
   let peakPicking = true;
-  let magExponent = 1.2;
+  let magExponent = 1.1;
+  let blackmanHarris = true;
   
   let currentPeak = 0.05;
 
@@ -50,6 +52,13 @@
   
   // Realtime intensity (0.0 to 1.0)
   let micIntensity = 0;
+
+  // Test Audio State
+  const testAudioFiles = ['spring.wav', 'misty.wav', 'Misty - bass clarinets.wav'];
+  let selectedTestAudio = testAudioFiles[0];
+  let isTestAudioPlaying = false;
+  let audioElement = null;
+  let audioSourceNode = null;
   
   // Realtime performance metrics
   let lastStatTime = performance.now();
@@ -97,6 +106,7 @@
   }
 
   async function startListening() {
+    if (isTestAudioPlaying) stopTestAudio();
     if (!workerReady) return;
     error = null;
     try {
@@ -123,6 +133,52 @@
     micIntensity = 0;
   }
 
+  async function startTestAudio() {
+    if (listening) stopListening();
+    if (!workerReady) return;
+    error = null;
+    try {
+      if (!audioElement) {
+        audioElement = new Audio();
+        audioElement.loop = true;
+      }
+      audioElement.src = selectedTestAudio;
+      
+      audioContext = new AudioContext({ sampleRate: 48000 });
+      analyserNode = audioContext.createAnalyser();
+      analyserNode.fftSize = FFT_SIZE;
+      
+      audioSourceNode = audioContext.createMediaElementSource(audioElement);
+      audioSourceNode.connect(analyserNode);
+      audioSourceNode.connect(audioContext.destination);
+
+      await audioElement.play();
+      isTestAudioPlaying = true;
+      
+      lastTimeMs = performance.now();
+      displayChromagram.fill(0);
+      targetChromagram.fill(0);
+      drawBackgroundGrid(); // ensure clean slate
+      rafId = requestAnimationFrame(animate);
+    } catch (e) { error = e.message; }
+  }
+
+  function stopTestAudio() {
+    if (rafId !== null) cancelAnimationFrame(rafId);
+    if (audioElement) {
+      audioElement.pause();
+      audioElement.removeAttribute('src');
+      audioElement.load();
+      audioElement = null;
+    }
+    audioSourceNode?.disconnect();
+    audioSourceNode = null;
+    audioContext?.close();
+    audioContext = analyserNode = rafId = null;
+    isTestAudioPlaying = false;
+    micIntensity = 0;
+  }
+
   function drawBackgroundGrid() {
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
@@ -141,7 +197,7 @@
   }
 
   function animate(timeMs) {
-    if (!listening) return;
+    if (!listening && !isTestAudioPlaying) return;
 
     // Stats tracking
     framesThisSec++;
@@ -191,7 +247,8 @@
         gaussianFocus,
         aWeighting,
         peakPicking,
-        magExponent
+        magExponent,
+        blackmanHarris
       }, [samples.buffer]); // Transfer buffer for speed
     }
 
@@ -240,32 +297,29 @@
         currentPeak = Math.max(framePeak, currentPeak * decay, 0.001);
       }
       
-      let peak = Math.max(currentPeak, 0.05);
+      let peak = agcEnabled ? Math.max(currentPeak, 0.05) : 1.0;
 
-      if (peak > 0) {
-        for (let i = 0; i < BINS_PER_OCTAVE; i++) {
-          let val = (displayChromagram[i] * sensitivity) / peak; 
-          
-          if (val < noiseFloor) continue;
-          
-          let intensity = Math.min(1.0, (val - noiseFloor) / (1.0 - noiseFloor));
-          if (intensity <= 0) continue;
-          
-          if (gamma !== 1.0) {
-            intensity = Math.pow(intensity, gamma);
-          }
+      for (let i = 0; i < BINS_PER_OCTAVE; i++) {
+        let val = displayChromagram[i] / peak;
 
-          if (blackLevel > 0.0) {
-            if (intensity < blackLevel) continue;
-            // Rescale so values starting at blackLevel smoothly ramp up from 0
-            intensity = (intensity - blackLevel) / (1.0 - blackLevel);
-          }
+        if (val < noiseFloor) continue;
 
-          const y = Math.floor(centsToY(i, H));
-            const hue = (i / BINS_PER_OCTAVE) * 360;
-            ctx.fillStyle = `hsla(${hue}, 100%, 65%, ${intensity})`;
-          ctx.fillRect(W - pixelsToScroll, y - 1, pixelsToScroll + 1, 3);
+        let intensity = Math.min(1.0, (val - noiseFloor) / (1.0 - noiseFloor));
+        if (intensity <= 0) continue;
+
+        intensity = Math.pow(intensity, gamma);
+        intensity = Math.min(1.0, intensity * sensitivity);
+
+        if (blackLevel > 0.0) {
+          if (intensity < blackLevel) continue;
+          // Rescale so values starting at blackLevel smoothly ramp up from 0
+          intensity = (intensity - blackLevel) / (1.0 - blackLevel);
         }
+
+        const y = Math.floor(centsToY(i, H));
+        const hue = (i / BINS_PER_OCTAVE) * 360;
+        ctx.fillStyle = `hsla(${hue}, 100%, 65%, ${intensity})`;
+        ctx.fillRect(W - pixelsToScroll, y - 1, pixelsToScroll + 1, 3);
       }
     }
     rafId = requestAnimationFrame(animate);
@@ -278,6 +332,26 @@
   <header>
     <h1>Tune Everything</h1>
     <div class="header-controls">
+        <!-- TEST AUDIO CONTROLS -->
+        <select class="test-audio-select" bind:value={selectedTestAudio} on:change={() => {
+            if (isTestAudioPlaying) { 
+                audioElement.src = selectedTestAudio;
+                audioElement.play().catch(e => error = e.message);
+            }
+        }}>
+          {#each testAudioFiles as file (file)}
+            <option value={file}>{file}</option>
+          {/each}
+        </select>
+        
+        <button class="test-play-btn" class:playing={isTestAudioPlaying} title="Test Mode: Play audio file" on:click={isTestAudioPlaying ? stopTestAudio : startTestAudio}>
+          {#if isTestAudioPlaying}
+            ⏹
+          {:else}
+            ▶
+          {/if}
+        </button>
+
       <!-- Intensity Meter -->
       <div class="intensity-meter" aria-label="Microphone Intensity" title="Microphone Intensity">
         <div class="intensity-fill" style="width: {micIntensity * 100}%"></div>
@@ -291,6 +365,14 @@
       <div class="settings-label">Processing (DSP)</div>
       
       <div class="settings-row">
+        <div class="control-item">
+          <span>Window (BH):</span>
+          <label class="switch" title="Blackman-Harris vs Hann Window">
+            <input type="checkbox" bind:checked={blackmanHarris} />
+            <span class="slider round"></span>
+          </label>
+        </div>
+
         <div class="control-item">
           <span>HPS:</span>
           <label class="switch" title="Harmonic Product Spectrum">
@@ -324,9 +406,9 @@
           </label>
         </div>
 
-        <div class="control-item" title="Higher focus generates thinner tracking lines">
-          <label>Focus ({gaussianFocus.toFixed(1)}x)
-            <input type="range" min="0.1" max="4.0" step="0.1" bind:value={gaussianFocus} />
+<div class="control-item" title="Lower focus means more Gaussian Blur bridging pitch bins. 0.0 disables completely.">
+            <label>Gaussian Blur / Focus ({gaussianFocus.toFixed(1)}x)
+              <input type="range" min="0.0" max="4.0" step="0.1" bind:value={gaussianFocus} />
           </label>
         </div>
           
@@ -368,9 +450,16 @@
               <input type="range" min="0" max="0.9" step="0.05" bind:value={blackLevel} />
             </label>
           </div>
+        <div class="control-item">
+          <span>AGC:</span>
+          <label class="switch" title="Automatic Gain Control">
+            <input type="checkbox" bind:checked={agcEnabled} />
+            <span class="slider round"></span>
+          </label>
+        </div>
         <div class="control-item" title="Time taken for the auto-gain normalization to release back to noise floor">
           <label>AGC Release ({agcRelease}ms)
-            <input type="range" min="10" max="2000" step="10" bind:value={agcRelease} />
+            <input type="range" min="10" max="2000" step="10" bind:value={agcRelease} disabled={!agcEnabled} />
           </label>
         </div>
       </div>
@@ -413,7 +502,41 @@
   h1 { margin: 0; font-weight: 300; letter-spacing: 0.05em; }
   
   .header-controls { display: flex; align-items: center; gap: 20px; }
-  
+
+  .test-audio-select {
+    background: #1e1e1e;
+    color: #e0e0e0;
+    border: 1px solid #333;
+    padding: 4px 8px;
+    border-radius: 4px;
+    font-family: inherit;
+  }
+
+  .test-play-btn {
+    background: #333;
+    color: white;
+    border: none;
+    border-radius: 50%;
+    width: 32px;
+    height: 32px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    font-size: 14px;
+    transition: background 0.2s, transform 0.1s;
+  }
+
+  .test-play-btn:hover {
+    background: #444;
+    transform: scale(1.05);
+  }
+
+  .test-play-btn.playing {
+    background: #4caf50;
+    color: white;
+  }
+
   .intensity-meter {
     width: 120px;
     height: 12px;

@@ -21,7 +21,8 @@ self.onmessage = async (e) => {
             gaussianFocus,
             aWeighting,
             peakPicking,
-            magExponent
+            magExponent,
+            blackmanHarris
         } = e.data;
 
         const startMs = performance.now();
@@ -38,7 +39,8 @@ self.onmessage = async (e) => {
             gaussianFocus,
             aWeighting,
             peakPicking,
-            magExponent
+            magExponent,
+            blackmanHarris
         );
 
         const computeTimeMs = performance.now() - startMs;

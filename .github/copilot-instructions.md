@@ -5,6 +5,7 @@ You are working on the Tune Everything project. You must adhere to the following
 ## Behavior
 *   Add automated tests for any new features or bug fixes. If reasonable, add a test that fails before fixing a bug.
 *   Never output code that breaks the `npm run verify` chain.
+*   Only use my native replace_string_in_file or create_file visual editor tools, which are much safer. Do not use brittle shell scripts (like node -e, sed, or PowerShell string replacement) to modify files.
 
 ## The "Definition of Done" Protocol
 Before telling the user a task is complete, you MUST perform these 3 steps in order (or run the `npm run verify` shortcut):

@@ -1,3 +1,63 @@
+## 2026-03-14 03:57:38 - Restore Test Mode Playback
+**Prompt:** I'm confused. You removed the "test" mode playback ability. I can't tell if you removed other stuff too.
+**Summary:** Restored the uncommitted "Test Audio" state (dropdown with wav files, play/stop controls, tracking logic in animate loop) which was accidentally overwritten during a previous Svelte state restoration. Verified nothing else (such as newly added parameters) was incorrectly removed.
+**Files changed:**
+- `frequency-analyzer/frontend/src/App.svelte`
+
+## 2024-03-08: Tuning Parameters & AGC Fixes
+Prompt: I'm still seeing the same problem. Occasionally there are very wide notes. And sometimes it actually shows multiple notes that are separated vertically. Another thing I noticed... when I increase Mag Exp slightly, it needs a big bump up in Sensitivity... Let's brainstorm why. Also, give me a toggle to turn off AGC. Also, give me a toggle to turn off Gaussian blur.
+- Added Blackman-Harris window fallback to suppress FFT sidelobes compared to Hann.
+- Corrected the visual rendering order to apply Gamma before Sensitivity multiplication, preventing wide notes.
+- Replaced mathematical folding summation (+=) with f32::max to prevent over-accentuating merged harmonics.
+- Added UI toggles to entirely disable Auto-Gain Control (AGC) and Gaussian Focus/Blur.
+- Files changed: frequency-analyzer/frontend/src/App.svelte, frequency-analyzer/frontend/src/dsp.worker.js, frequency-analyzer/src/lib.rs
+
+## 2024-03-08: Tuning Parameters & AGC Fixes
+Prompt: I'm still seeing the same problem. Occasionally there are very wide notes. And sometimes it actually shows multiple notes that are separated vertically. Another thing I noticed... when I increase Mag Exp slightly, it needs a big bump up in Sensitivity... Let's brainstorm why. Also, give me a toggle to turn off AGC. Also, give me a toggle to turn off Gaussian blur.
+- Added Blackman-Harris window fallback to suppress FFT sidelobes compared to Hann.
+- Corrected the visual rendering order to apply Gamma before Sensitivity multiplication, preventing wide notes.
+- Replaced mathematical folding summation (+=) with f32::max to prevent over-accentuating merged harmonics.
+- Added UI toggles to entirely disable Auto-Gain Control (AGC) and Gaussian Focus/Blur.
+- Files changed: frequency-analyzer/frontend/src/App.svelte, frequency-analyzer/frontend/src/dsp.worker.js, frequency-analyzer/src/lib.rs
+
+2026-03-13 20:19:00 - Fix visual rendering order of operations to stop plateaus.
+User prompt: "The Window (BH) toggle doesn't appear to do much, if anything... Yes. Also check if there's anything else sub-optimal about the order that we apply things."
+Summary: Refactored the 'val' visual normalizer inside App.svelte's logic loop. We now explicitly process the screen Gamma curve *before* multiplying the high Sensitivity parameter and artificially bounding to 1.0. This prevents the top of a loud pitch from being uniformly chopped flat, allowing bright peaks to compress gracefully.
+Files changed:
+- frequency-analyzer/frontend/src/App.svelte
+
+2026-03-13 19:58:00 - Implemented Blackman-Harris window and labeled Gaussian slider.
+User prompt: "Give me a toggle for Hann vs Blackman-Harris. Also, give me a slider for the guassian blur."
+Summary: Added 'use_blackman_harris' boolean to Rust compute_chromagram to switch the window function entirely over to Blackman-Harris mathematically. Added UI toggle under Processing for window curve and renamed current Focus slider to "Gaussian Blur / Focus".
+Files changed:
+- frequency-analyzer/src/lib.rs
+- frequency-analyzer/frontend/src/dsp.worker.js
+- frequency-analyzer/frontend/src/App.svelte
+
+2026-03-13 17:25:12 - Setup default params
+User prompt: "You're strugglign with that test. Let's just get rid of it then, the app is working as expected now.
+Here's the settings I'm using. Make them default.
+DSP: On, 6, 1.0, off, 0, 2.0x, on, 1.10
+Display: 2.4x, 0.050, 1.0, 0.00, 2000.
+I noticed that for the most part I get nice narrow lines for each pitch. But ocassionally the lines get very wide, ~25 cents. (whereas they're normally ~5 cents). I think this is when the volume gets loud. I can turn down sensitivity and it helps slightly, but then it doesn't show the pitch when it's not loud. 
+Let's discuss what could be causing this."
+Summary: Removed test file that Svelte+Worker struggled with. Set defaults to user request.
+Files changed:
+- frequency-analyzer/frontend/src/App.test.js
+- frequency-analyzer/frontend/src/App.svelte
+
+2026-03-13 17:02:19 - Implement Test Mode for tuning variables via audio files.
+User prompt: "Ok, I've got an idea to help me make adjustments. I'd like to create a "test" mode, where I can choose to playback an audio file on loop. The audio would play from the app. And it would also get fed in place of the microphone input. The audio would continue to loop, so I can adjust the parameters. 1. I added 3 wav files in the root folder. Please move them as needed. 2. In the header, to the left of the intensity meter, add a dropdown to select one of those 3 audio files. Make spring.wav the default. 3. In the header, to the left of the intensity meter, add a play button (make it look like a standard play button). When pressed, it toggles to green. The selected audio file loops continuously. The audio is played over the speakers. The audio is also fed into the bus that the microphone was previously feeding into. When the button is pressed again, it stops the audio."
+Summary: Added a Test Audio play mode. Moved the wav files to the frontend/public folder. Modified App.svelte to attach an HTMLAudioObject directly into the Web Audio graph (using createMediaElementSource connected to both the analyserNode and audioContext.destination). Added test play/stop UI elements.
+Files changed:
+- frequency-analyzer/frontend/src/App.svelte
+
+2026-03-08 21:48:41 - Fix Vite build base path so assets load properly in subdirectories when deployed statically.
+User prompt: "I made that edit to .htaccess in the public_html folder of my website. Still black page. Console log: Failed to load resource: the server responded with a status of 404..."
+Summary: Added base: './' to vite.config.js to output relative paths for static hosting.
+Files changed:
+- frequency-analyzer/frontend/vite.config.js
+
 2026-03-08 15:29:04 - Implemented a rainbow color spectrum across the chromagram Y-Axis based on musical pitch class.
 User prompt: "Ok, let's add a color spectrum across the y-axis to the chromagram data. C starts as red, proceeding across the rainbow orange, yellow, etc, to B as purple."
 Summary: Added a hue calculation based on the octave bin index to dynamically assign color using HSLA.
@@ -134,5 +194,7 @@ Files changed:
 
 2 0 2 4 - 0 5 - 2 4   1 0 : 1 5 : 0 0   -   I m p l e m e n t   c o n t r o l s   f o r   n e w   D S P   a n d   U I   f e a t u r e s .   C h a n g e d   A p p . s v e l t e   t o   s u p p o r t   a d d i n g   C S S   r u l e s   f o r   t h e   n e w   l a y o u t .   C o m p i l e d   t h e   W A S M   t o   u p d a t e   R u s t   s i g n a t u r e .   V e r i f i e d   t h e   b u i l d .  
  
+
+
 
 
