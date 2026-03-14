@@ -27,9 +27,9 @@
   let targetChromagram = new Float32Array(BINS_PER_OCTAVE);
 
   // Settings - Visualization
-  let noiseFloor = 0.05;
+  let noiseFloor = 0.010;
   let blackLevel = 0.0;
-  let sensitivity = 2.4;
+  let sensitivity = 5.0;
   let gamma = 1.0;
   let agcEnabled = true;
   let agcRelease = 2000;
@@ -39,8 +39,8 @@
   let hpsHarmonics = 6;
   let hpsFalloff = 1.0;
   let spectralGate = 0.0;
-  let gaussianFocus = 2.0;
-  let aWeighting = false;
+  let gaussianFocus = 1.3;
+  let aWeighting = true;
   let peakPicking = true;
   let magExponent = 1.1;
   let blackmanHarris = true;

@@ -125,22 +125,32 @@ pub fn compute_chromagram(
     let mut hps_spectrum = log_spectrum.clone();
     if hps_enabled {
         let harmonics = hps_harmonics.max(1);
-        for i in 0..total_cents {
-            let mut intensity = log_spectrum[i];
-            if intensity > 0.0 {
-                for h in 2..=harmonics {
-                    // In log frequency, multiplying by harmonic h adds log2(h) octaves
-                    let shift = (bins_per_octave as f32 * (h as f32).log2()).round() as usize;
-                    let harm_idx = i + shift;
-                    if harm_idx < total_cents {
-                        let val = log_spectrum[harm_idx];
-                        let weight = hps_falloff.powi((h - 1) as i32);
-                        // Blend between multiplying by 1.0 (no effect) and multiplying by val (full effect)
-                        let blended_val = 1.0 + weight * (val - 1.0);
-                        intensity *= blended_val;
+        if harmonics > 1 {
+            for i in 0..total_cents {
+                let mut intensity = log_spectrum[i];
+                if intensity > 0.0 {
+                    for h in 2..=harmonics {
+                        let shift = (bins_per_octave as f32 * (h as f32).log2()).round() as usize;
+                        let harm_idx = i + shift;
+                        if harm_idx < total_cents {
+                            let val = log_spectrum[harm_idx];
+                            let weight = hps_falloff.powi((h - 1) as i32);
+                            
+                            // To avoid sub-harmonic ghosting, we attenuate instead of multiplying.
+                            // The 'weight' defines what fraction of the fundamental we expect the harmonic to be.
+                            let supported_intensity = if weight > 0.0 {
+                                val / weight
+                            } else {
+                                intensity
+                            };
+                            
+                            if supported_intensity < intensity {
+                                intensity = supported_intensity;
+                            }
+                        }
                     }
+                    hps_spectrum[i] = intensity;
                 }
-                hps_spectrum[i] = intensity.powf(1.0 / harmonics as f32);
             }
         }
     }
@@ -254,16 +264,18 @@ pub fn get_chromagram(
             let mut intensity = log_spectrum[i];
             if intensity > 0.0 {
                 for h in 2..=HARMONICS {
-                    // In log frequency, multiplying by harmonic h adds log2(h) octaves
                     let shift = (bins_per_octave as f32 * (h as f32).log2()).round() as usize;
                     let harm_idx = i + shift;
                     if harm_idx < total_cents {
-                        intensity *= log_spectrum[harm_idx];
+                        let val = log_spectrum[harm_idx];
+                        if val < intensity {
+                            intensity = val;
+                        }
                     } else {
-                        // If harmonic goes out of range, assume 1.0 so we don't zero out valid high fundamentals
+                        // If harmonic goes out of range, assume we don't penalize
                     }
                 }
-                hps_spectrum[i] = intensity.powf(1.0 / HARMONICS as f32);
+                hps_spectrum[i] = intensity;
             }
         }
     }

@@ -1,3 +1,15 @@
+## 2026-03-14 04:54:44 - Update UI Defaults
+**Prompt:** Let's make these the new defaults. DSP: On, On, 6, 1.00, On, 0, 1.3x, On, 1.10. Display: 5.0x, 0.010, 1.0, 0, On, 2000ms.
+**Summary:** Updated initial states of standard let bindings in Svelte to reflect exactly the user requests.
+**Files changed:**
+- requency-analyzer/frontend/src/App.svelte
+
+## 2026-03-14 04:11:35 - Fix HPS Sub-harmonic Ghosting & Banding
+**Prompt:** The problem of occasional wide pitches only happens if HPS is turned on. But HPS is very important in filtering out overtones. Any HPS Falloff value <1 (even 0.95) results in very wide, smeared pitches. When I set HPS Harmonics to 1, it doesn't have the problem. I assume this is the same as off. When HPS is on, somtimes I see major banding, like 10 different bands for a single pitch. But this seems to only be for louder notes.
+**Summary:** Replaced HPS iterative geometric products with bounded Min-HPS attenuation logic. Sub-harmonic ghosting and noise floor amplification was being caused when geometric arrays matched the strong Gaussian spreads against zero-point floors and were lifted out of bounds by inverse roots. HPS now only attenuates fundamentals relative to harmonic expected thresholds instead of scaling them collectively outward. Rebuilt WASM.
+**Files changed:**
+- `frequency-analyzer/src/lib.rs`
+
 ## 2026-03-14 03:57:38 - Restore Test Mode Playback
 **Prompt:** I'm confused. You removed the "test" mode playback ability. I can't tell if you removed other stuff too.
 **Summary:** Restored the uncommitted "Test Audio" state (dropdown with wav files, play/stop controls, tracking logic in animate loop) which was accidentally overwritten during a previous Svelte state restoration. Verified nothing else (such as newly added parameters) was incorrectly removed.
