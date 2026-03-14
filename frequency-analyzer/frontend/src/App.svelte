@@ -3,7 +3,7 @@
   import AnalyzerWorker from './dsp.worker.js?worker';
   import { centsToY } from './utils.js';
 
-  const FFT_SIZE = 32768; // Increased for higher resolution processing backend
+  // Removed static FFT_SIZE: const FFT_SIZE = 32768;
   const SCROLL_SPEED_PX_PER_SEC = 240;
   const BINS_PER_OCTAVE = 1200;
 
@@ -27,19 +27,29 @@
   let targetChromagram = new Float32Array(BINS_PER_OCTAVE);
 
   // Settings - Visualization
-  let noiseFloor = 0.010;
+  let smoothing = 0.30; // Temporal display easing
+  $: smoothingMs = smoothing === 0 ? 0 : Math.round((1000 / 60) / -Math.log(smoothing));
+  
+  let noiseFloor = 0.005;
   let blackLevel = 0.0;
-  let sensitivity = 5.0;
+  let sensitivity = 10.0;
   let gamma = 1.0;
   let agcEnabled = true;
   let agcRelease = 2000;
 
   // Settings - DSP Algorithms
+  let fftSizeExponent = 10; // 12=4096, 13=8192, 14=16384, 15=32768
+  $: fftSize = Math.pow(2, fftSizeExponent);
+  $: if (analyserNode && analyserNode.fftSize !== fftSize) {
+    try { analyserNode.fftSize = fftSize; } catch(e) { console.warn(e); }
+  }
+
   let hpsEnabled = true;
+  let azpEnabled = true;
   let hpsHarmonics = 6;
   let hpsFalloff = 1.0;
   let spectralGate = 0.0;
-  let gaussianFocus = 1.3;
+  let gaussianFocus = 1.4;
   let aWeighting = true;
   let peakPicking = true;
   let magExponent = 1.1;
@@ -47,6 +57,7 @@
   
   let currentPeak = 0.05;
 
+  let scrollMultiplier = 1.0;
   let lastTimeMs = 0;
   let scrollFraction = 0;
   
@@ -113,7 +124,7 @@
       stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
       audioContext = new AudioContext({ sampleRate: 48000 });
       analyserNode = audioContext.createAnalyser();
-      analyserNode.fftSize = FFT_SIZE; // Use maximum possible sliding window
+      analyserNode.fftSize = Math.pow(2, fftSizeExponent); // Use sliding window
       audioContext.createMediaStreamSource(stream).connect(analyserNode);
       listening = true;
       lastTimeMs = performance.now();
@@ -146,7 +157,7 @@
       
       audioContext = new AudioContext({ sampleRate: 48000 });
       analyserNode = audioContext.createAnalyser();
-      analyserNode.fftSize = FFT_SIZE;
+      analyserNode.fftSize = Math.pow(2, fftSizeExponent);
       
       audioSourceNode = audioContext.createMediaElementSource(audioElement);
       audioSourceNode.connect(analyserNode);
@@ -221,11 +232,11 @@
     const dt = (timeMs - lastTimeMs) / 1000.0;
     lastTimeMs = timeMs;
     const safeDt = Math.min(dt, 0.1);
-    scrollFraction += safeDt * SCROLL_SPEED_PX_PER_SEC;
+    scrollFraction += safeDt * SCROLL_SPEED_PX_PER_SEC * scrollMultiplier;
 
     // Send async DSP request if worker is free
     if (!activeProcessing && analyserNode) {
-      const samples = new Float32Array(FFT_SIZE);
+      const samples = new Float32Array(analyserNode.fftSize);
       analyserNode.getFloatTimeDomainData(samples);
 
       // Calculate intensity for main thread meter cheaply
@@ -248,14 +259,14 @@
         aWeighting,
         peakPicking,
         magExponent,
-        blackmanHarris
+        blackmanHarris,
+        azpEnabled
       }, [samples.buffer]); // Transfer buffer for speed
     }
 
     // Apply temporal smoothing to display data
     for (let i = 0; i < BINS_PER_OCTAVE; i++) {
-        // High temporal ease: 80% old frame, 20% new frame
-        displayChromagram[i] = displayChromagram[i] * 0.8 + targetChromagram[i] * 0.2;
+        displayChromagram[i] = displayChromagram[i] * smoothing + targetChromagram[i] * (1.0 - smoothing);
     }
 
     // Visual scroll bounds
@@ -365,6 +376,12 @@
       <div class="settings-label">Processing (DSP)</div>
       
       <div class="settings-row">
+        <div class="control-item" title="FFT Window Size">
+          <label>FFT Size ({Math.pow(2, fftSizeExponent)})
+            <input type="range" min="8" max="15" step="1" bind:value={fftSizeExponent} />
+          </label>
+        </div>
+
         <div class="control-item">
           <span>Window (BH):</span>
           <label class="switch" title="Blackman-Harris vs Hann Window">
@@ -413,6 +430,14 @@
         </div>
           
           <div class="control-item">
+            <span>AZP:</span>
+            <label class="switch" title="Automatic Zero-Padding (interpolates sub-bins)">
+              <input type="checkbox" bind:checked={azpEnabled} />
+              <span class="slider round"></span>
+            </label>
+          </div>
+
+          <div class="control-item">
             <span>Peak Picking:</span>
             <label class="switch" title="Isolate spectral peaks">
               <input type="checkbox" bind:checked={peakPicking} />
@@ -422,12 +447,24 @@
           
           <div class="control-item" title="Sharpen magnitude values">
             <label>Mag Exp ({magExponent.toFixed(2)})
-              <input type="range" min="0.5" max="3.0" step="0.1" bind:value={magExponent} />
+              <input type="range" min="0.5" max="2.0" step="0.1" bind:value={magExponent} />
             </label>
           </div>
       <div class="settings-label">Display & Mapping</div>
-      
+
       <div class="settings-row">
+        <div class="control-item" title="Exponential moving average time constant (time to reach ~63% of target in milliseconds, assuming 60fps layout)">
+          <label>Smoothing ({smoothingMs} ms)
+            <input type="range" min="0.0" max="0.99" step="0.01" bind:value={smoothing} />
+          </label>
+        </div>
+
+        <div class="control-item" title="Scrolling speed multiplier">
+          <label>Scroll ({scrollMultiplier.toFixed(1)}x)
+            <input type="range" min="0.2" max="4.0" step="0.1" bind:value={scrollMultiplier} />
+          </label>
+        </div>
+
         <div class="control-item">
           <label>Sensitivity ({sensitivity.toFixed(1)}x):
             <input type="range" min="0.1" max="10.0" step="0.1" bind:value={sensitivity} />

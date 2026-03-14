@@ -1,3 +1,17 @@
+## 2026-03-14 14:10:08 - User Request: Adding AZP, Scroll, and Smoothing Config
+**Prompt:** 1. Add a toggle for Automatic Zero-Padding (AZP). 2. Change the Smoothing to show the time constant in ms. Have the tooltip give something more descriptive, but keep the current text of "Smoothing" for simplicity. 3. Add a slider for "Scroll". This will adjust the scrolling speed. Have the current speed be 1x, and allow 0.2x to 4x. Under the hood, would it be better to lock in the scrolling speed to some number of integer pixels per display framerate? Or just let it do whatever? To keep the scrolling smooth.
+**Summary:** Handled Rust integration for a dynamic `azpEnabled` parameter that disables the extremely aggressive `(n.next_power_of_two() * 2).max(65536)` hardcoded zeroes and falls back to standard power-of-two behavior. Added standard toggle configuration properties to UI and Worker proxy mappings. Reworked the smoothing UI to continuously evaluate a 60FPS mathematically calculated time-constant in milliseconds. Added an independent `scrollMultiplier` mapping mapped to the frame time accumulator variable `scrollFraction`.
+**Files changed:**
+- `frequency-analyzer/src/lib.rs`
+- `frequency-analyzer/frontend/src/dsp.worker.js`
+- `frequency-analyzer/frontend/src/App.svelte`
+
+## 2026-03-14 04:59:25 - Temporal Control Sliders
+**Prompt:** Implement a slider for easing or smoothing, and a slider for FFT Window size (let the slider only choose the values you suggested).
+**Summary:** Replaced fixed FFT_SIZE and fixed 0.8/0.2 blend logic. Bound fftSizeExponent (12 to 15, yielding options 4096, 8192, 16384, 32768) dynamically into `.fftSize`. Bound temporal blend via `smoothing` input logic across the displayChromagram interpolation loop.
+**Files changed:**
+- `frequency-analyzer/frontend/src/App.svelte`
+
 ## 2026-03-14 04:54:44 - Update UI Defaults
 **Prompt:** Let's make these the new defaults. DSP: On, On, 6, 1.00, On, 0, 1.3x, On, 1.10. Display: 5.0x, 0.010, 1.0, 0, On, 2000ms.
 **Summary:** Updated initial states of standard let bindings in Svelte to reflect exactly the user requests.

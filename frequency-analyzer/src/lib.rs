@@ -30,16 +30,21 @@ pub fn compute_chromagram(
     a_weighting: bool,
     peak_picking: bool,
     mag_exponent: f32,
-    blackman_harris: bool
+    blackman_harris: bool,
+    azp_enabled: bool
 ) -> Vec<f32> {
     let n = samples.len();
     if n < 2 {
         return vec![0.0; bins_per_octave];
     }
 
-    // Zero-pad the input buffer up to the next power of two, multiplied by 2 or 4 
-    // to give high frequency domain resolution. Minimum 65536 for good low end accuracy.
-    let pad_size = (n.next_power_of_two() * 2).max(65536);
+    // Zero-pad the input buffer up to the next power of two
+    // If Automatic Zero-Padding is enabled, force high frequency domain resolution.
+    let pad_size = if azp_enabled {
+        (n.next_power_of_two() * 2).max(65536)
+    } else {
+        n.next_power_of_two()
+    };
     let mut buffer = vec![Complex { re: 0.0, im: 0.0 }; pad_size];
 
     for i in 0..n {

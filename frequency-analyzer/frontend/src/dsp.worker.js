@@ -22,7 +22,8 @@ self.onmessage = async (e) => {
             aWeighting,
             peakPicking,
             magExponent,
-            blackmanHarris
+            blackmanHarris,
+            azpEnabled
         } = e.data;
 
         const startMs = performance.now();
@@ -40,7 +41,8 @@ self.onmessage = async (e) => {
             aWeighting,
             peakPicking,
             magExponent,
-            blackmanHarris
+            blackmanHarris,
+            azpEnabled
         );
 
         const computeTimeMs = performance.now() - startMs;
