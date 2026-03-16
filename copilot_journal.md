@@ -1,3 +1,16 @@
+## [2026-03-14 08:32] Sub-Bin Parabolic Interpolation
+
+**Prompt:**
+Ok, start with #1 as a toggle.
+
+**Summary:** 
+Implemented a new Sub-Bin Parabolic Interpolation DSP toggle to dramatically refine pitch tracking precision without inflating the FFT window size (which causes latency). The toggle is mapped directly from Svelte > Web Worker > Rust WASM binding. When enabled alongside Peak Picking (or alone on native peaks), it mathematically predicts the exact continuous-frequency apex between explicit STFT bins utilizing the second derivative of the surrounding magnitudes.
+
+**Files Changed:**
+* `frequency-analyzer/frontend/src/App.svelte`
+* `frequency-analyzer/frontend/src/dsp.worker.js`
+* `frequency-analyzer/src/lib.rs`
+
 ## 2026-03-14 14:10:08 - User Request: Adding AZP, Scroll, and Smoothing Config
 **Prompt:** 1. Add a toggle for Automatic Zero-Padding (AZP). 2. Change the Smoothing to show the time constant in ms. Have the tooltip give something more descriptive, but keep the current text of "Smoothing" for simplicity. 3. Add a slider for "Scroll". This will adjust the scrolling speed. Have the current speed be 1x, and allow 0.2x to 4x. Under the hood, would it be better to lock in the scrolling speed to some number of integer pixels per display framerate? Or just let it do whatever? To keep the scrolling smooth.
 **Summary:** Handled Rust integration for a dynamic `azpEnabled` parameter that disables the extremely aggressive `(n.next_power_of_two() * 2).max(65536)` hardcoded zeroes and falls back to standard power-of-two behavior. Added standard toggle configuration properties to UI and Worker proxy mappings. Reworked the smoothing UI to continuously evaluate a 60FPS mathematically calculated time-constant in milliseconds. Added an independent `scrollMultiplier` mapping mapped to the frame time accumulator variable `scrollFraction`.

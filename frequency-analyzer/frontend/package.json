@@ -4,12 +4,13 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "vite",
-    "build": "vite build",
+    "build:wasm": "cd .. && wasm-pack build --target web --out-dir frontend/src/pkg --release",
+    "dev": "npm run build:wasm && vite",
+    "build": "npm run build:wasm && vite build",
     "preview": "vite preview",
     "test": "vitest run",
     "lint": "eslint .",
-    "verify": "npm run lint && npm run test && npm run build"
+    "verify": "npm run build:wasm && npm run lint && npm run test && npm run build"
   },
   "dependencies": {
     "svelte": "^4.2.0"

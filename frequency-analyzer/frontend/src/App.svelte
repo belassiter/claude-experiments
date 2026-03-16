@@ -46,6 +46,7 @@
 
   let hpsEnabled = true;
   let azpEnabled = true;
+  let parabolicInterpolation = true;
   let hpsHarmonics = 6;
   let hpsFalloff = 1.0;
   let spectralGate = 0.0;
@@ -260,7 +261,8 @@
         peakPicking,
         magExponent,
         blackmanHarris,
-        azpEnabled
+        azpEnabled,
+        parabolicInterpolation
       }, [samples.buffer]); // Transfer buffer for speed
     }
 
@@ -441,6 +443,14 @@
             <span>Peak Picking:</span>
             <label class="switch" title="Isolate spectral peaks">
               <input type="checkbox" bind:checked={peakPicking} />
+              <span class="slider round"></span>
+            </label>
+          </div>
+
+          <div class="control-item">
+            <span>Parabolic Interp:</span>
+            <label class="switch" title="Sub-bin peak precision">
+              <input type="checkbox" bind:checked={parabolicInterpolation} />
               <span class="slider round"></span>
             </label>
           </div>

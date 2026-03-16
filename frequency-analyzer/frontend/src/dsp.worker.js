@@ -23,7 +23,8 @@ self.onmessage = async (e) => {
             peakPicking,
             magExponent,
             blackmanHarris,
-            azpEnabled
+            azpEnabled,
+            parabolicInterpolation
         } = e.data;
 
         const startMs = performance.now();
@@ -42,7 +43,8 @@ self.onmessage = async (e) => {
             peakPicking,
             magExponent,
             blackmanHarris,
-            azpEnabled
+            azpEnabled,
+            parabolicInterpolation
         );
 
         const computeTimeMs = performance.now() - startMs;

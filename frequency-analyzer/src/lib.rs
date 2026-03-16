@@ -31,7 +31,8 @@ pub fn compute_chromagram(
     peak_picking: bool,
     mag_exponent: f32,
     blackman_harris: bool,
-    azp_enabled: bool
+    azp_enabled: bool,
+    parabolic_interpolation: bool
 ) -> Vec<f32> {
     let n = samples.len();
     if n < 2 {
@@ -78,19 +79,39 @@ pub fn compute_chromagram(
     let window_cents = (25.0 * scale_cents / focus).ceil() as isize;
 
     for k in 1..half {
-        let freq = k as f32 * sample_rate / pad_size as f32;
-        if freq < c0_freq {
+        let mut f_k = k as f32;
+        let mut mag = buffer[k].norm() * scale;
+
+        let prev_mag = if k > 0 { buffer[k - 1].norm() * scale } else { 0.0 };
+        let next_mag = if k < half - 1 { buffer[k + 1].norm() * scale } else { 0.0 };
+
+        let is_peak = k > 0 && k < half - 1 && mag > prev_mag && mag >= next_mag;
+
+        if peak_picking && !is_peak {
             continue;
         }
 
-        let mut mag = buffer[k].norm() * scale;
+        if parabolic_interpolation && is_peak {
+            let alpha = prev_mag.ln().max(-100.0);
+            let beta = mag.ln().max(-100.0);
+            let gamma = next_mag.ln().max(-100.0);
 
-        if peak_picking && (k > 0 && k < half - 1) {
-            let prev_mag = buffer[k - 1].norm() * scale;
-            let next_mag = buffer[k + 1].norm() * scale;
-            if mag < prev_mag || mag < next_mag {
-                continue;
+            // Using denominator for logarithmic parabolic interpolation
+            let denom = alpha - 2.0 * beta + gamma;
+            if denom.abs() > 1e-8 {
+                let p = 0.5 * (alpha - gamma) / denom;
+                if p.is_finite() && p >= -1.0 && p <= 1.0 {
+                    f_k += p;
+                    // Interpolate peak magnitude
+                    let p_mag = beta - 0.25 * (alpha - gamma) * p;
+                    mag = p_mag.exp();
+                }
             }
+        }
+
+        let freq = f_k * sample_rate / pad_size as f32;
+        if freq < c0_freq {
+            continue;
         }
 
         if mag_exponent != 1.0 {
